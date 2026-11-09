@@ -29,6 +29,7 @@ import (
 var wsHub = hub.NewHub()
 
 func main() {
+
 	if _, err := os.Stat(".env.backend-devt"); err == nil {
         if err := godotenv.Load(".env.backend-devt"); err != nil {
             log.Println("Warning: Could not load .env file")

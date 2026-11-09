@@ -9,5 +9,6 @@ func RegisterPayment(r *gin.Engine) {
 	{
 		paymentRoutes.POST("/booking-fee", ConfirmUserBookingFee)
 		paymentRoutes.GET("/agent-listing-status", auth.VendorAuthMiddleware(), ConfirmAgentListingEligibility)
+		paymentRoutes.POST("/listing-fee", auth.VendorAuthMiddleware(), ConfirmAgentListingFee)
 	}
 }

@@ -18,10 +18,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/oladev/ufinda_v0.01/internal/db"
-	"github.com/oladev/ufinda_v0.01/internal/db/auth"
+	// "github.com/oladev/ufinda_v0.01/internal/db/auth"
 	"github.com/oladev/ufinda_v0.01/internal/db/notification" // Imported as requested
 	chatlog "github.com/oladev/ufinda_v0.01/internal/logs/chat"
+	"github.com/oladev/ufinda_v0.01/internal/token"
 )
+
+
+var isRecipientOnline bool
 
 // WebSocket upgrader with origin check
 var upgrader = websocket.Upgrader{
@@ -50,6 +54,7 @@ var upgrader = websocket.Upgrader{
 type RecipientProfile struct {
     UserID      string  `json:"user_id"`
     DisplayName string  `json:"display_name"` // Username for Vendor, First+Last for Buyer
+	Email string `json:"email"`
     Phone       string  `json:"-"`
     ProfileImg  *string `json:"profile_img"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -474,105 +479,114 @@ func (h *Hub) LeaveRoom(client *Client, roomID string) {
 
 // Optimized BroadcastToRoom with Push Notification logic
 func (h *Hub) BroadcastToRoom(roomID string, message WSMessage, senderID string) {
-	h.mutex.RLock()
-	roomInfo, roomCached := h.RoomParticipants[roomID]
-	clientsInRoom := h.Rooms[roomID]
-	h.mutex.RUnlock()
+    h.mutex.RLock()
+    roomInfo, roomCached := h.RoomParticipants[roomID]
+    clientsInRoom := h.Rooms[roomID]
+    h.mutex.RUnlock()
 
-	// 1. Fetch room info if not cached
-	if !roomCached {
-		room, err := h.ChatService.findExistingRoomByID(roomID)
-		if err == nil && room != nil {
-			h.mutex.Lock()
-			h.RoomParticipants[roomID] = *room
-			roomInfo = *room
-			h.mutex.Unlock()
-		} else {
-			return
-		}
-	}
+    // 1. Fetch room info if not cached
+    if !roomCached {
+        room, err := h.ChatService.findExistingRoomByID(roomID)
+        if err == nil && room != nil {
+            h.mutex.Lock()
+            h.RoomParticipants[roomID] = *room
+            roomInfo = *room
+            h.mutex.Unlock()
+        } else {
+            return
+        }
+    }
 
-	// 2. Determine Recipient
-	recipientID := roomInfo.VendorID
-	if senderID == roomInfo.VendorID {
-		recipientID = roomInfo.BuyerID
-	}
-	
-	recipientReceived := false
+    // 2. Determine Recipient
+    recipientID := roomInfo.VendorID
+    if senderID == roomInfo.VendorID {
+        recipientID = roomInfo.BuyerID
+    }
+    
+    var isRecipientOnline bool
 
-	// 3. Send to Active Room Participants
-	// Only set recipientReceived to true if they are actually in the room
-	for client := range clientsInRoom {
-		if client.UserID == recipientID {
-			select {
-			case client.Send <- message:
-				recipientReceived = true
-			default:
-				h.Unregister <- client
-			}
-		}
-	}
+    // 3. Send to Active Room Participants (Protected with RLock during iteration)
+    h.mutex.RLock()
+    if clientsInRoom != nil {
+        for client := range clientsInRoom {
+            if client.UserID == recipientID {
+                select {
+                case client.Send <- message:
+                    isRecipientOnline = true
+                default:
+                    go func(c *Client) {
+                        h.Unregister <- c
+                    }(client)
+                }
+            }
+        }
+    }
+    h.mutex.RUnlock()
 
-	// 4. Send to Recipient's Global Connection (if they are online but not in this room)
-	// We still deliver the message so they see it in their chat list, 
-	// but we DON'T set recipientReceived = true because we want to trigger a push
-	h.mutex.RLock()
-	globalClient, isOnline := h.Clients[recipientID]
-	h.mutex.RUnlock()
+    // 4. Send to Recipient's Global Connection (if they are online but not in this room)
+    h.mutex.RLock()
+    globalClient, isOnline := h.Clients[recipientID]
+    h.mutex.RUnlock()
 
-	if isOnline && !recipientReceived {
-		select {
-		case globalClient.Send <- message:
-			// Message delivered globally, but they aren't in the specific room.
-			// Depending on your preference, you can keep recipientReceived = false
-			// to trigger a push, or set it to true if you don't want push while online.
-			// RECOMMENDED: Keep false so they get a push if they aren't in the specific chat.
-		default:
-			h.Unregister <- globalClient
-		}
-	}
+    if isOnline && !isRecipientOnline {
+        select {
+        case globalClient.Send <- message:
+            // Delivered globally
+        default:
+            go func(c *Client) {
+                h.Unregister <- c
+            }(globalClient)
+        }
+    }
 
-	// 5. Push Notification fallback
-	// This will trigger if they weren't in the room
-	if !recipientReceived {
-		var payload NewMessagePayload
-		if err := json.Unmarshal(message.Payload, &payload); err == nil {
-			log.Printf("[DEBUG] Recipient %s not in room. Triggering push notification...", recipientID)
-			go h.handleOfflinePush(senderID, recipientID, roomID, payload.Content)
-		} else {
-			log.Printf("[ERROR] Failed to unmarshal payload for push: %v", err)
-		}
-	}
+    // 5. Push Notification fallback
+    if !isRecipientOnline {
+        var payload NewMessagePayload
+        if err := json.Unmarshal(message.Payload, &payload); err == nil {
+            go h.handleOfflinePush(senderID, recipientID, roomID, payload.Content)
+        } else {
+            log.Printf("[ERROR] Failed to unmarshal payload for push: %v", err)
+        }
+    }
 }
 
 // Helper for Push Notification
 func (h *Hub) handleOfflinePush(senderID string, recipientID string, roomID string, content string) {
     tokens, err := notifdb.GetPushTokens(recipientID)
     if err != nil || len(tokens) == 0 {
-        return
+		log.Println("[ERROR_HANDLE_OFFLINE_PUSH_GET_TOKEN] error getting tokens for push notif: %v", err)
     }
 
-	user, err := authdb.FindCreatedUserByID(senderID)
-	title := "uFinda User" // Default fallback
-        if err == nil {
-            if user.UserName != nil {
-                title = *user.UserName
-            } else if user.FirstName != "" {
-                title = user.FirstName
-            }
-        }
-
+	senderProfile, err := h.ChatService.GetRecipientProfile(senderID)
+	if err != nil {
+		log.Println("[ERROR_HANDLE_OFFLINE_PUSH_GET_SENDER_PROFILE] error getting sender profile: %v", err)
+	}
+	recipientProfile, err := h.ChatService.GetRecipientProfile(recipientID)
+	if err != nil {
+		log.Println("[ERROR_HANDLE_OFFLINE_PUSH_GET_RECIPIENT_PROFILE] error getting recipient profile: %v", err)
+	}
+	
     // 2. Loop through every device token found for this user
+	log.Printf("[DEBUG] Recipient %s not in room. Triggering push notification...", recipientID)
     for _, tData := range tokens {
         if tData.DeviceToken == "" {
             continue
         }
 
-        if err := notifdb.SendPushNotification(tData.DeviceToken, title, content, roomID); err != nil {
+        if err := notifdb.SendPushNotification(tData.DeviceToken, senderProfile.DisplayName, content, roomID); err != nil {
             log.Printf("[PUSH ERROR] Failed to send to device %s for user %s: %v", tData.DeviceToken, recipientID, err)
             chatlog.LogChat(recipientID, err)
         }
     }
+
+	log.Println("this is recipient's email %s and recipient's online status: %v", recipientProfile.Email, isRecipientOnline)
+
+	if !isRecipientOnline && recipientProfile != nil && recipientProfile.Email != ""  {
+		log.Printf("[DEBUG] Sending offline email to recipient: %s", recipientProfile.Email)
+		go func(rEmail string, sName string, msgContent string, rIDStr string) {
+			_ = token.SendNewMessageEmail(recipientProfile.Email, sName, msgContent, rIDStr)
+		}(senderProfile.Email, senderProfile.DisplayName, content, roomID)
+	}
 }
 
 type SupabaseChatService struct {
@@ -648,7 +662,7 @@ func (cs *SupabaseChatService) CreateChatRoom(buyerID, vendorID string) (*ChatRo
 }
 
 func (cs *SupabaseChatService) GetRecipientProfile(userID string) (*RecipientProfile, error) {
-    selectQuery := "id,role,username,first_name,last_name,updated_at," +
+    selectQuery := "id,role,username,first_name,last_name,email,updated_at," +
         "vendor_kyc!left(profile_img, updated_at)," + 
         "user_kyc!left(profile_img, updated_at)"
 
@@ -663,9 +677,6 @@ func (cs *SupabaseChatService) GetRecipientProfile(userID string) (*RecipientPro
         return nil, err
     }
     defer resp.Body.Close()
-
-    // 2. Read the body once for debugging if needed
-    body, _ := io.ReadAll(resp.Body)
     
     var results []struct {
         ID        string    `json:"id"`
@@ -673,6 +684,7 @@ func (cs *SupabaseChatService) GetRecipientProfile(userID string) (*RecipientPro
         Username  *string   `json:"username"`
         FirstName string    `json:"first_name"`
         LastName  string    `json:"last_name"`
+		Email string 	`json:"email"`
         UpdatedAt time.Time `json:"updated_at"`
         VendorKYC *struct {
             ProfileImg *db.UploadedFile `json:"profile_img"`
@@ -684,7 +696,7 @@ func (cs *SupabaseChatService) GetRecipientProfile(userID string) (*RecipientPro
         } `json:"user_kyc"`
     }
 
-    if err := json.Unmarshal(body, &results); err != nil {
+    if err := json.NewDecoder(resp.Body).Decode(&results); err != nil {
         return nil, fmt.Errorf("failed to decode response: %v", err)
     }
 
@@ -696,6 +708,7 @@ func (cs *SupabaseChatService) GetRecipientProfile(userID string) (*RecipientPro
     profile := &RecipientProfile{
         UserID:    res.ID,
         UpdatedAt: res.UpdatedAt,
+		Email: res.Email,
     }
 
     if res.Role == "vendor" {

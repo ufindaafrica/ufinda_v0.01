@@ -377,6 +377,7 @@ func SendPasswordResetLink(email string, resetToken string) error {
 	return nil
 }
 
+// welcome email function
 func SendWelcomeEmail(email string, userName string) error {
 	// --- Postmark API Key Setup ---
 	apiKey := os.Getenv("POSTMARK_SERVER_KEY")
@@ -449,5 +450,46 @@ func SendWelcomeEmail(email string, userName string) error {
 	return nil
 }
 
+// message notif function
+func SendNewMessageEmail(recipientEmail string, senderName string, messagePreview string, chatRoomID string) error {
+	log.Printf("I WAS IN EMAIL")
+	apiKey := os.Getenv("POSTMARK_SERVER_KEY")
+	if apiKey == "" {
+		return fmt.Errorf("POSTMARK_SERVER_KEY environment variable not set")
+	}
 
+	client := postmark.NewClient(apiKey, "")
+
+	subject := fmt.Sprintf("New message from %s", senderName)
+
+	// Placeholder deep link to open the specific chat room inside the app
+	deepLink := fmt.Sprintf("ufinda://app/chat/%s", chatRoomID)
+
+	plainTextContent := fmt.Sprintf("You have a new message from %s: \"%s\"\n\nTap here to reply: %s", senderName, messagePreview, deepLink)
+
+	htmlContent := fmt.Sprintf(`
+		<p>You have a new message from <strong>%s</strong>:</p>
+		<blockquote style="border-left: 4px solid #ccc; margin: 10px 0; padding-left: 10px; color: #555;">
+			%s
+		</blockquote>
+		<p><a href="%s" style="background-color: #007bff; color: white; padding: 10px 15px; text-decoration: none; border-radius: 5px;">Open Chat in uFinda</a></p>
+	`, senderName, messagePreview, deepLink)
+
+	emailMessage := postmark.Email{
+		From:     "uFinda <no-reply@ufinda.org>",
+		ReplyTo:  "no-reply@ufinda.org",
+		To:       recipientEmail,
+		Subject:  subject,
+		TextBody: plainTextContent,
+		HtmlBody: htmlContent,
+		Tag:      "chat-notification",
+	}
+
+	_, err := client.SendEmail(emailMessage)
+	if err != nil {
+		return fmt.Errorf("failed to send chat email via Postmark: %w", err)
+	}
+
+	return nil
+}
 

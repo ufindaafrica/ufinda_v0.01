@@ -82,7 +82,7 @@ No special headers are required.
 
 ## Resend OTP API
 
-### POST `[BASE_URL]/auth/resend-otp`
+### POST `[BASE_URL]/auth/otp/resend`
 
 This endpoint generates and dispatches a fresh one-time password (OTP) to a pending user's email address. It ensures that the user has not already completed registration (preventing conflict with active accounts) and updates the pending record with a new 15-minute expiration timestamp.
 
@@ -92,7 +92,7 @@ This endpoint generates and dispatches a fresh one-time password (OTP) to a pend
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `POST` | `[BASE_URL]/auth/resend-otp` | Generates and sends a new OTP for account verification. |
+| `POST` | `[BASE_URL]/auth/otp/resend` | Generates and sends a new OTP for account verification. |
 
 #### Body
 
@@ -244,7 +244,7 @@ All responses follow the unified envelope standard (See [RESPONSES.md](https://g
 
 ## Email Login API
 
-### POST `[BASE_URL]/auth/login`
+### POST `[BASE_URL]/auth/email/login`
 
 This endpoint authenticates an existing user using their email address and password. It includes a Redis-based rate limiter that tracks failed login attempts and enforces a temporary lockout after 5 consecutive failures.
 
@@ -256,7 +256,7 @@ Upon successful authentication, the endpoint checks the user's payment status, b
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `POST` | `[BASE_URL]/auth/login` | Authenticates a user with email and password credentials. |
+| `POST` | `[BASE_URL]/auth/email/login` | Authenticates a user with email and password credentials. |
 
 #### Body
 
